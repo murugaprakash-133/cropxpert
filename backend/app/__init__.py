@@ -1,0 +1,1 @@
+"""CropXpert FastAPI backend package."""

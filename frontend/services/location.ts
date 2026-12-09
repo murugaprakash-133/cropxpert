@@ -9,13 +9,15 @@ export async function getUserLocation() {
 
   const position = await Location.getCurrentPositionAsync({});
   const reverse = await Location.reverseGeocodeAsync(position.coords);
+  const place = reverse && reverse[0] ? reverse[0] : null;
 
   return {
     latitude: position.coords.latitude,
     longitude: position.coords.longitude,
-    address:
-      reverse && reverse[0]
-        ? `${reverse[0].name || ""}, ${reverse[0].city || ""}, ${reverse[0].region || ""}, ${reverse[0].country || ""}`
-        : "Unknown",
+    district: place?.district || place?.subregion || place?.city || "",
+    state: place?.region || "",
+    address: place
+      ? [place.name, place.city, place.region, place.country].filter(Boolean).join(", ")
+      : "Unknown",
   };
 }

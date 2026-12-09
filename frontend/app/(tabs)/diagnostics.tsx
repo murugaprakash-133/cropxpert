@@ -9,14 +9,21 @@ import {
   Alert,
   ActivityIndicator,
 } from 'react-native';
-import { Camera, Upload, RotateCcw, CircleCheck as CheckCircle } from 'lucide-react-native';
+import { Camera, Upload, RotateCcw, CircleCheck as CheckCircle, MessageSquare } from 'lucide-react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { useRouter } from 'expo-router';
+import { BASE_URL } from '../config';
+import { useLanguage } from '@/hooks/useLanguage';
+import { buildChatContextPayload, getOrCreateSessionId } from '@/services/agronomyContext';
 
 interface DiagnosisResult {
   diseaseName: string;
   image: string;
   solution?: string;
+  confidence?: number;
+  needsClarification?: boolean;
+  sessionId: string;
+  scanId?: string;
 }
 
 export default function DiagnosticsScreen() {
@@ -25,6 +32,7 @@ export default function DiagnosticsScreen() {
   const [diagnosis, setDiagnosis] = useState<DiagnosisResult | null>(null);
 
   const router = useRouter();
+  const { language } = useLanguage();
 
   const requestPermissions = async () => {
     const cameraPermission = await ImagePicker.requestCameraPermissionsAsync();
@@ -72,11 +80,13 @@ export default function DiagnosticsScreen() {
     setLoading(true);
 
     try {
-      // 1️⃣ Upload image to backend for disease detection
+      const sessionId = await getOrCreateSessionId();
+
       const formData = new FormData();
       formData.append('file', { uri: selectedImage, type: 'image/jpeg', name: 'crop.jpg' } as any);
+      formData.append('session_id', sessionId);
 
-      const detectResponse = await fetch('https://031651e8267a.ngrok-free.app/upload', {
+      const detectResponse = await fetch(`${BASE_URL}/upload`, {
         method: 'POST',
         body: formData,
         headers: { 'Content-Type': 'multipart/form-data' },
@@ -84,24 +94,42 @@ export default function DiagnosticsScreen() {
 
       if (!detectResponse.ok) throw new Error('Failed to detect disease');
       const detectData = await detectResponse.json();
-      const diseaseName = detectData.label || 'Unknown';
+      const diseaseName = detectData.label || 'Uncertain scan';
+      const resolvedSessionId = detectData.session_id || sessionId;
+      const scanId = detectData.scan_id;
 
-      // 2️⃣ Fetch GPT solution for the detected disease
-      const gptResponse = await fetch('https://031651e8267a.ngrok-free.app/chat', {
+      const contextPayload = await buildChatContextPayload(language);
+      const chatResponse = await fetch(`${BASE_URL}/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          message: `Provide a detailed solution for ${diseaseName}, including steps and precautions.`,
+          message:
+            detectData.label
+              ? `Provide a practical agronomy plan for ${diseaseName}, including cultural steps, weather precautions, and safety.`
+              : 'No clear disease was detected in this leaf scan. What details should I check?',
+          session_id: resolvedSessionId,
+          scan_id: scanId,
+          ...contextPayload,
         }),
       });
 
       let solution = 'No solution available.';
-      if (gptResponse.ok) {
-        const gptData = await gptResponse.json();
-        solution = gptData.reply || gptData.message || 'No solution available.';
+      let needsClarification = Boolean(detectData.needs_clarification);
+      if (chatResponse.ok) {
+        const chatData = await chatResponse.json();
+        solution = chatData.response || chatData.reply || chatData.message || 'No solution available.';
+        needsClarification = Boolean(chatData.needs_clarification);
       }
 
-      setDiagnosis({ diseaseName, image: detectData.image || selectedImage, solution });
+      setDiagnosis({
+        diseaseName,
+        image: detectData.image || selectedImage,
+        solution,
+        confidence: detectData.max_confidence,
+        needsClarification,
+        sessionId: resolvedSessionId,
+        scanId,
+      });
     } catch (error) {
       console.error(error);
       Alert.alert('Error', 'Failed to analyze the image or get solution.');
@@ -122,6 +150,19 @@ export default function DiagnosticsScreen() {
     if (img.startsWith('data:image')) return img;
     if (/^[A-Za-z0-9+/=]+$/.test(img)) return `data:image/jpeg;base64,${img}`;
     return img;
+  };
+
+  const continueInChat = () => {
+    if (!diagnosis) return;
+    router.push({
+      pathname: '/(tabs)/chatbot',
+      params: {
+        sessionId: diagnosis.sessionId,
+        scanId: diagnosis.scanId || '',
+        disease: diagnosis.diseaseName,
+        solution: diagnosis.solution || '',
+      },
+    });
   };
 
   return (
@@ -164,22 +205,35 @@ export default function DiagnosticsScreen() {
           {diagnosis && (
             <View style={styles.resultCard}>
               <CheckCircle size={24} color="#4CAF50" />
-              <Text style={styles.resultText}>Disease: {diagnosis.diseaseName}</Text>
+              <Text style={styles.resultText}>Detected: {diagnosis.diseaseName}</Text>
+              {typeof diagnosis.confidence === 'number' && (
+                <Text style={styles.confidenceText}>
+                  Confidence: {Math.round(diagnosis.confidence * 100)}%
+                </Text>
+              )}
 
-              {/* GPT Solution */}
               {diagnosis.solution && (
-                <View style={styles.gptSolutionCard}>
-                  <Text style={styles.gptSolutionTitle}>GPT Suggested Solution:</Text>
+                <View style={styles.adviceCard}>
+                  <Text style={styles.adviceTitle}>
+                    {diagnosis.needsClarification
+                      ? 'Clarification Needed:'
+                      : 'AI Agronomy Advice:'}
+                  </Text>
                   {diagnosis.solution.split('\n').map((line, index) =>
                     line.trim() ? (
                       <View key={index} style={styles.bulletLine}>
                         <Text style={styles.bulletPoint}>•</Text>
-                        <Text style={styles.gptSolutionText}>{line.trim()}</Text>
+                        <Text style={styles.adviceText}>{line.trim()}</Text>
                       </View>
                     ) : null
                   )}
                 </View>
               )}
+
+              <TouchableOpacity style={styles.chatButton} onPress={continueInChat}>
+                <MessageSquare size={18} color="#fff" />
+                <Text style={styles.buttonText}>Continue in Chat</Text>
+              </TouchableOpacity>
             </View>
           )}
         </View>
@@ -243,17 +297,16 @@ const styles = StyleSheet.create({
     width: '100%',
     alignItems: 'center',
   },
-  resultText: { color: '#fff', fontSize: 18, fontWeight: 'bold', marginTop: 8 },
-
-  // GPT Solution Styles
-  gptSolutionCard: {
+  resultText: { color: '#fff', fontSize: 18, fontWeight: 'bold', marginTop: 8, textAlign: 'center' },
+  confidenceText: { color: '#AAA', fontSize: 13, marginTop: 4 },
+  adviceCard: {
     marginTop: 12,
     padding: 12,
     backgroundColor: '#292929',
     borderRadius: 12,
     width: '100%',
   },
-  gptSolutionTitle: {
+  adviceTitle: {
     color: '#4CAF50',
     fontSize: 16,
     fontWeight: 'bold',
@@ -270,10 +323,22 @@ const styles = StyleSheet.create({
     marginRight: 6,
     lineHeight: 20,
   },
-  gptSolutionText: {
+  adviceText: {
     color: '#ccc',
     fontSize: 14,
     lineHeight: 20,
     flex: 1,
+  },
+  chatButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#2E7D32',
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    borderRadius: 10,
+    gap: 8,
+    marginTop: 14,
+    width: '100%',
   },
 });

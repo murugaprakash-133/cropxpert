@@ -17,7 +17,8 @@ import LandSelector from "@/components/LandSelector";
 import { WeatherService } from "@/services/weather";
 import { StorageService } from "@/services/storage";
 import { getUserLocation } from "@/services/location";
-import { triggerCallAlert } from "@/services/alerts"; // <-- import here
+import { fetchAlerts, triggerCallAlert } from "@/services/alerts";
+import { getOrCreateSessionId } from "@/services/agronomyContext";
 import { Weather, Advisory, User } from "@/types";
 import { router } from "expo-router";
 import { AdvisoryCard } from "@/components/AdvisoryCard";
@@ -65,11 +66,12 @@ export default function HomeScreen() {
         );
         setWeather(currentWeather);
 
-        // --- Trigger call alert if rainfall > 40mm ---
-        if (currentWeather?.rainfall && currentWeather.rainfall > 40) {
+        // --- Trigger call alert if rainfall > 40mm and user phone is configured ---
+        if (currentWeather?.rainfall && currentWeather.rainfall > 40 && userData.phone) {
           triggerCallAlert(
-            "+917305958318",
-            "⚠ Heavy Rain Expected! Please take precautions."
+            userData.phone,
+            "Heavy rain expected. Please check your drainage and avoid spraying.",
+            userData.language === "pa" ? "pa-IN" : "en-IN"
           );
         }
       } catch (err) {
@@ -79,33 +81,22 @@ export default function HomeScreen() {
 
       setUser(userData);
 
-      // Advisories
-      const savedAdvisories = await StorageService.getAdvisories();
-      if (!savedAdvisories || savedAdvisories.length === 0) {
-        const mockAdvisories: Advisory[] = [
-          {
-            id: "1",
-            title: "Heavy Rain Alert",
-            content: "Heavy rainfall expected in the next 48 hours.",
-            category: "weather",
-            priority: "high",
-            location: "Punjab, India",
-            createdAt: new Date().toISOString(),
-          },
-          {
-            id: "2",
-            title: "Optimal Wheat Sowing Time",
-            content: "Ideal time for wheat sowing in your region.",
-            category: "fertilizer",
-            priority: "medium",
-            location: "Punjab, India",
-            createdAt: new Date(Date.now() - 86400000).toISOString(),
-          },
-        ];
-        await StorageService.saveAdvisories(mockAdvisories);
-        setAdvisories(mockAdvisories);
-      } else {
-        setAdvisories(savedAdvisories);
+      // Live weather & scan-based advisories from FastAPI (with offline storage fallback)
+      try {
+        const sessionId = await getOrCreateSessionId();
+        const liveAdvisories = await fetchAlerts({
+          lat: userData.location?.latitude,
+          lon: userData.location?.longitude,
+          locationName: userData.location?.address || "Your Farm",
+          sessionId,
+          crops: userData.farmDetails?.crops || [],
+        });
+        await StorageService.saveAdvisories(liveAdvisories);
+        setAdvisories(liveAdvisories);
+      } catch (alertErr) {
+        console.warn("Falling back to cached advisories:", alertErr);
+        const savedAdvisories = await StorageService.getAdvisories();
+        setAdvisories(savedAdvisories || []);
       }
     } catch (error) {
       console.error("Error loading data:", error);

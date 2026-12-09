@@ -15,6 +15,9 @@ import {
 import { Send } from 'lucide-react-native';
 import Markdown from 'react-native-markdown-display';
 import { useLocalSearchParams } from 'expo-router';
+import { BASE_URL } from '../config';
+import { useLanguage } from '@/hooks/useLanguage';
+import { buildChatContextPayload, getOrCreateSessionId } from '@/services/agronomyContext';
 
 interface ChatMessage {
   id: string;
@@ -51,13 +54,16 @@ const themes = {
 export default function ChatScreen({ theme = 'dark' }: ChatScreenProps) {
   const colors = themes[theme];
   const flatListRef = useRef<FlatList>(null);
+  const sessionIdRef = useRef<string | null>(null);
+  const scanIdRef = useRef<string | null>(null);
+  const { language } = useLanguage();
 
-  const { disease, solution } = useLocalSearchParams();
+  const { disease, solution, sessionId, scanId } = useLocalSearchParams();
 
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: '1',
-      text: "Hello! I'm your AI assistant. How can I help you today?",
+      text: "Hello! I'm your CropXpert AI agronomy assistant. Ask me about crop diseases, weather spray windows, fertilizers, or mandi prices.",
       sender: 'bot',
       timestamp: new Date(),
     },
@@ -65,7 +71,17 @@ export default function ChatScreen({ theme = 'dark' }: ChatScreenProps) {
   const [inputText, setInputText] = useState('');
   const [isTyping, setIsTyping] = useState(false);
 
-  // Add GPT solution from DiagnosticsScreen
+  useEffect(() => {
+    const syncSession = async () => {
+      const preferred = typeof sessionId === 'string' ? sessionId : undefined;
+      sessionIdRef.current = await getOrCreateSessionId(preferred);
+      if (typeof scanId === 'string' && scanId) {
+        scanIdRef.current = scanId;
+      }
+    };
+    syncSession();
+  }, [sessionId, scanId]);
+
   useEffect(() => {
     if (disease && solution) {
       const botMessage: ChatMessage = {
@@ -74,13 +90,12 @@ export default function ChatScreen({ theme = 'dark' }: ChatScreenProps) {
         sender: 'bot',
         timestamp: new Date(),
       };
-      setMessages(prev => [...prev, botMessage]);
+      setMessages((prev) => [...prev, botMessage]);
     } else if (disease) {
       handleSendMessage(disease.toString());
     }
   }, [disease, solution]);
 
-  // Auto-scroll on new message
   useEffect(() => {
     const timeout = setTimeout(() => {
       flatListRef.current?.scrollToEnd({ animated: true });
@@ -97,15 +112,26 @@ export default function ChatScreen({ theme = 'dark' }: ChatScreenProps) {
       sender: 'user',
       timestamp: new Date(),
     };
-    setMessages(prev => [...prev, userMessage]);
+    setMessages((prev) => [...prev, userMessage]);
     setInputText('');
     setIsTyping(true);
 
     try {
-      const response = await fetch('https://031651e8267a.ngrok-free.app/chat', {
+      const activeSessionId =
+        sessionIdRef.current ||
+        (await getOrCreateSessionId(typeof sessionId === 'string' ? sessionId : undefined));
+      sessionIdRef.current = activeSessionId;
+
+      const contextPayload = await buildChatContextPayload(language);
+      const response = await fetch(`${BASE_URL}/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: text }),
+        body: JSON.stringify({
+          message: text.trim(),
+          session_id: activeSessionId,
+          scan_id: scanIdRef.current || undefined,
+          ...contextPayload,
+        }),
       });
 
       if (!response.ok) throw new Error('Network error');
@@ -122,14 +148,14 @@ export default function ChatScreen({ theme = 'dark' }: ChatScreenProps) {
         sender: 'bot',
         timestamp: new Date(),
       };
-      setMessages(prev => [...prev, botMessage]);
+      setMessages((prev) => [...prev, botMessage]);
     } catch (error) {
       console.error('Chat error:', error);
-      setMessages(prev => [
+      setMessages((prev) => [
         ...prev,
         {
           id: (Date.now() + 1).toString(),
-          text: '⚠️ Failed to connect to chatbot.',
+          text: '⚠️ Failed to connect to CropXpert backend.',
           sender: 'bot',
           timestamp: new Date(),
         },
@@ -175,7 +201,7 @@ export default function ChatScreen({ theme = 'dark' }: ChatScreenProps) {
           <FlatList
             ref={flatListRef}
             data={messages}
-            keyExtractor={item => item.id}
+            keyExtractor={(item) => item.id}
             renderItem={renderMessage}
             contentContainerStyle={{ padding: 16, paddingBottom: 8 }}
             showsVerticalScrollIndicator={false}

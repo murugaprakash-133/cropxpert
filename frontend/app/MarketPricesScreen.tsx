@@ -9,18 +9,15 @@ import {
   TouchableOpacity,
 } from "react-native";
 import { MapPin, TrendingUp, ArrowLeft } from "lucide-react-native";
-import { getUserLocation } from "@/services/location"; // ✅ Your location helper
+import { getUserLocation } from "@/services/location";
+import { MarketService, MarketRecord } from "@/services/market";
 import { Colors } from "@/constants/Colors";
 import { useRouter } from "expo-router";
 
-const API_URL =
-  "https://api.data.gov.in/resource/9ef84268-d588-465a-a308-a864a43d0070";
-const API_KEY =
-  "579b464db66ec23bdd000001e90e0f3e4e584def467be6f29b8a9be8"; // Sample Key
-
 export default function MarketPricesScreen() {
-  const [prices, setPrices] = useState<any[]>([]);
+  const [prices, setPrices] = useState<MarketRecord[]>([]);
   const [loading, setLoading] = useState(true);
+  const [locationLabel, setLocationLabel] = useState("Market Prices Near You");
   const router = useRouter();
 
   useEffect(() => {
@@ -30,32 +27,39 @@ export default function MarketPricesScreen() {
   const fetchMarketPrices = async () => {
     try {
       setLoading(true);
-
       const location = await getUserLocation();
+      const userDistrict = location?.district || "";
+      const userState = location?.state || "";
 
-      const url = `${API_URL}?api-key=${API_KEY}&format=json&limit=20`;
-
-      const response = await fetch(url);
-      const data = await response.json();
-
-      if (data && data.records) {
-        const userDistrict = location?.district?.toLowerCase() || "";
-        const userState = location?.state?.toLowerCase() || "";
-
-        const filtered = data.records.filter(
-          (item: any) =>
-            item.district.toLowerCase() === userDistrict ||
-            item.state.toLowerCase() === userState
+      if (userDistrict || userState) {
+        setLocationLabel(
+          [userDistrict, userState].filter(Boolean).join(", ")
         );
-
-        if (filtered.length === 0) {
-          Alert.alert("No Data", "No prices found for your location.");
-        }
-
-        setPrices(filtered.length > 0 ? filtered : data.records);
-      } else {
-        Alert.alert("Error", "No data received from server.");
       }
+
+      // Query FastAPI backend with state + district filters first, then broader fallbacks.
+      let records = await MarketService.getMarketPrices({
+        state: userState,
+        district: userDistrict,
+        limit: 20,
+      });
+
+      if (records.length === 0 && userState) {
+        records = await MarketService.getMarketPrices({
+          state: userState,
+          limit: 20,
+        });
+      }
+
+      if (records.length === 0) {
+        records = await MarketService.getMarketPrices({ limit: 20 });
+      }
+
+      if (records.length === 0) {
+        Alert.alert("No Data", "No market prices could be loaded right now.");
+      }
+
+      setPrices(records);
     } catch (error) {
       console.error(error);
       Alert.alert("Error", "Failed to fetch market prices.");
@@ -64,20 +68,24 @@ export default function MarketPricesScreen() {
     }
   };
 
-  const renderItem = ({ item }: { item: any }) => (
+  const renderItem = ({ item }: { item: MarketRecord }) => (
     <View style={styles.card}>
       <View style={styles.header}>
         <TrendingUp size={20} color={Colors.primary} />
-        <Text style={styles.commodity}>{item.commodity}</Text>
+        <Text style={styles.commodity}>{item.crop}</Text>
       </View>
       <Text style={styles.market}>
-        {item.market}, {item.district}, {item.state}
+        {[item.market, item.district, item.state].filter(Boolean).join(", ")}
       </Text>
-      <Text style={styles.variety}>Variety: {item.variety}</Text>
+      {!!item.variety && (
+        <Text style={styles.variety}>Variety: {item.variety}</Text>
+      )}
       <Text style={styles.price}>
-        ₹ {item.min_price} - ₹ {item.max_price} (Modal: ₹ {item.modal_price})
+        ₹ {item.min_price || item.price} - ₹ {item.max_price || item.price} (Modal: ₹ {item.price})
       </Text>
-      <Text style={styles.date}>Date: {item.arrival_date}</Text>
+      {!!item.arrival_date && (
+        <Text style={styles.date}>Date: {item.arrival_date}</Text>
+      )}
     </View>
   );
 
@@ -92,7 +100,6 @@ export default function MarketPricesScreen() {
 
   return (
     <View style={styles.container}>
-      {/* Back Button */}
       <TouchableOpacity
         style={styles.backButton}
         onPress={() => router.back()}
@@ -103,12 +110,12 @@ export default function MarketPricesScreen() {
 
       <View style={styles.locationHeader}>
         <MapPin size={18} color={Colors.text.secondary} />
-        <Text style={styles.locationText}>Market Prices Near You</Text>
+        <Text style={styles.locationText}>{locationLabel}</Text>
       </View>
 
       <FlatList
         data={prices}
-        keyExtractor={(_, index) => index.toString()}
+        keyExtractor={(item: MarketRecord, index: number) => `${item.crop}-${item.market}-${index}`}
         renderItem={renderItem}
         contentContainerStyle={{ paddingBottom: 20 }}
       />
@@ -139,7 +146,7 @@ const styles = StyleSheet.create({
   locationHeader: {
     flexDirection: "row",
     alignItems: "center",
-    marginBottom: 24, // Moved market header slightly down
+    marginBottom: 24,
     gap: 6,
   },
   locationText: { color: "#fff", fontSize: 16, fontWeight: "600" },
